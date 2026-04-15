@@ -1,0 +1,23 @@
+# Environment Variables
+.env
+.env.*
+!.env.example
+
+# Go Build Outputs
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Mac/OS Files
+.DS_Store
+
+#ide files
+.idea/
+.vscode/
+.cursor/
+.AGENTS.md
