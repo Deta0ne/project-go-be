@@ -1,7 +1,6 @@
 # Environment Variables
 .env
 .env.*
-!.env.example
 
 # Go Build Outputs
 /bin/
@@ -20,4 +19,4 @@
 .idea/
 .vscode/
 .cursor/
-.AGENTS.md
+AGENTS.md
