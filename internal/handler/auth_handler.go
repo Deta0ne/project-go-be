@@ -18,6 +18,7 @@ type AuthHandler struct {
 	authService domain.AuthServicer
 	cookieName  string
 	tokenTTL    time.Duration
+	env         string
 }
 
 type authRequest struct {
@@ -25,11 +26,12 @@ type authRequest struct {
 	Password string `json:"password"`
 }
 
-func NewAuthHandler(authService domain.AuthServicer, cookieName string, tokenTTL time.Duration) *AuthHandler {
+func NewAuthHandler(authService domain.AuthServicer, cookieName string, tokenTTL time.Duration, env string) *AuthHandler {
 	return &AuthHandler{
 		authService: authService,
 		cookieName:  cookieName,
 		tokenTTL:    tokenTTL,
+		env:         env,
 	}
 }
 
@@ -90,7 +92,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Now().Add(h.tokenTTL),
 		MaxAge:   int(h.tokenTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   h.env == "production",
 		SameSite: http.SameSiteStrictMode,
 	})
 
@@ -107,7 +109,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   true,
+		Secure:   h.env == "production",
 		SameSite: http.SameSiteStrictMode,
 	})
 
@@ -115,7 +117,6 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		"message": "logout successful",
 	})
 }
-
 
 func decodeAuthRequest(w http.ResponseWriter, r *http.Request) (*authRequest, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)

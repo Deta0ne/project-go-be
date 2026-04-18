@@ -45,7 +45,7 @@ func main() {
 
 	userService := service.NewUserService(userRepo)
 
-	authHandler := handler.NewAuthHandler(authService, cfg.AuthCookieKey, cfg.JWTTTL)
+	authHandler := handler.NewAuthHandler(authService, cfg.AuthCookieKey, cfg.JWTTTL, cfg.Env)
 	userHandler := handler.NewUserHandler(userService)
 	authMiddleware := middleware.AuthMiddleware(authService, cfg.AuthCookieKey)
 

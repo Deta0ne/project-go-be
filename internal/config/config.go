@@ -15,6 +15,7 @@ type Config struct {
 	JWTIssuer     string
 	JWTTTL        time.Duration
 	AuthCookieKey string
+	Env           string
 }
 
 func Load() (Config, error) {
@@ -32,6 +33,7 @@ func Load() (Config, error) {
 		JWTIssuer:     getEnvOrDefault("JWT_ISSUER", "project-go-be"),
 		JWTTTL:        jwtTTL,
 		AuthCookieKey: getEnvOrDefault("AUTH_COOKIE_NAME", "auth_token"),
+		Env:           getEnvOrDefault("ENV", "development"),
 	}
 
 	if cfg.DatabaseURL == "" {
