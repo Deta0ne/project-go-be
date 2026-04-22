@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/Deta0ne/project-go-be/internal/ai"
 	"github.com/Deta0ne/project-go-be/internal/config"
 	"github.com/Deta0ne/project-go-be/internal/handler"
 	"github.com/Deta0ne/project-go-be/internal/middleware"
@@ -27,6 +29,20 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	// Development: text handler at Debug level so the per-attempt AI logs are
+	// visible in the terminal. Production: JSON handler at Info level for
+	// structured ingestion (Loki / Datadog / CloudWatch / etc.).
+	logLevel := slog.LevelInfo
+	var handlerOpts slog.Handler
+	if cfg.Env == "development" {
+		logLevel = slog.LevelDebug
+		handlerOpts = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})
+	} else {
+		handlerOpts = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel})
+	}
+	slog.SetDefault(slog.New(handlerOpts))
+	slog.Info("logger configured", "env", cfg.Env, "level", logLevel.String())
+
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("connect postgres: %v", err)
@@ -34,8 +50,27 @@ func main() {
 	defer pool.Close()
 
 	userRepo := storage.NewPostgresUserRepository(pool)
-	if err := userRepo.Init(ctx); err != nil {
-		log.Fatalf("init user repository: %v", err)
+	projectRepo := storage.NewPostgresProjectRepository(pool)
+	memberRepo := storage.NewPostgresMembershipRepository(pool)
+	taskRepo := storage.NewPostgresTaskRepository(pool)
+	roadmapRepo := storage.NewPostgresRoadmapRepository(pool)
+
+	// Init order matters: project_members, tasks and project_roadmaps have FKs
+	// into projects + users.
+	inits := []struct {
+		name string
+		fn   func(context.Context) error
+	}{
+		{"users", userRepo.Init},
+		{"projects", projectRepo.Init},
+		{"project_members", memberRepo.Init},
+		{"tasks", taskRepo.Init},
+		{"project_roadmaps", roadmapRepo.Init},
+	}
+	for _, step := range inits {
+		if err := step.fn(ctx); err != nil {
+			log.Fatalf("init %s repository: %v", step.name, err)
+		}
 	}
 
 	authService, err := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.JWTIssuer, cfg.JWTTTL)
@@ -43,11 +78,22 @@ func main() {
 		log.Fatalf("create auth service: %v", err)
 	}
 
+	aiClient := ai.NewOpenAIClient(cfg.OpenAIAPIKey, cfg.OpenAIModel, cfg.OpenAITimeout)
+
 	userService := service.NewUserService(userRepo)
+	projectService := service.NewProjectService(projectRepo, memberRepo, roadmapRepo, aiClient)
+	taskService := service.NewTaskService(taskRepo, memberRepo)
 
 	authHandler := handler.NewAuthHandler(authService, cfg.AuthCookieKey, cfg.JWTTTL, cfg.Env)
 	userHandler := handler.NewUserHandler(userService)
+	projectHandler := handler.NewProjectHandler(projectService)
+	taskHandler := handler.NewTaskHandler(taskService)
 	authMiddleware := middleware.AuthMiddleware(authService, cfg.AuthCookieKey)
+
+	// protected wraps a handler func with the auth middleware so route registration stays terse.
+	protected := func(h http.HandlerFunc) http.Handler {
+		return authMiddleware(http.HandlerFunc(h))
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -61,12 +107,36 @@ func main() {
 
 	mux.HandleFunc("GET /users/{id}", userHandler.GetProfile)
 
+	mux.Handle("POST /projects", protected(projectHandler.Create))
+	mux.Handle("GET /projects", protected(projectHandler.List))
+	mux.Handle("GET /projects/{id}", protected(projectHandler.Get))
+	mux.Handle("PATCH /projects/{id}", protected(projectHandler.Update))
+	mux.Handle("DELETE /projects/{id}", protected(projectHandler.Delete))
+
+	mux.Handle("GET /projects/{id}/members", protected(projectHandler.ListMembers))
+	mux.Handle("POST /projects/{id}/members", protected(projectHandler.AddMember))
+	mux.Handle("PATCH /projects/{id}/members/{userId}", protected(projectHandler.UpdateMemberRole))
+	mux.Handle("DELETE /projects/{id}/members/{userId}", protected(projectHandler.RemoveMember))
+
+	mux.Handle("GET /projects/{id}/roadmap", protected(projectHandler.GetRoadmap))
+	mux.Handle("POST /projects/{id}/roadmap/regenerate", protected(projectHandler.RegenerateRoadmap))
+
+	mux.Handle("GET /projects/{id}/tasks", protected(taskHandler.ListByProject))
+	mux.Handle("POST /projects/{id}/tasks", protected(taskHandler.CreateInProject))
+	mux.Handle("GET /tasks/me", protected(taskHandler.ListMine))
+	mux.Handle("GET /tasks/{id}", protected(taskHandler.Get))
+	mux.Handle("PATCH /tasks/{id}", protected(taskHandler.Update))
+	mux.Handle("DELETE /tasks/{id}", protected(taskHandler.Delete))
+
+	// WriteTimeout must comfortably exceed cfg.OpenAITimeout (default 20s) so
+	// the AI-backed POST /projects flow can finish before the server cuts the
+	// connection. 35s leaves a 15s safety buffer over the 20s OpenAI default.
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           middleware.Logger(mux),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      35 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 

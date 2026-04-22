@@ -16,12 +16,21 @@ type Config struct {
 	JWTTTL        time.Duration
 	AuthCookieKey string
 	Env           string
+
+	OpenAIAPIKey  string
+	OpenAIModel   string
+	OpenAITimeout time.Duration
 }
 
 func Load() (Config, error) {
 	_ = godotenv.Load()
 
 	jwtTTL, err := parseDurationEnv("JWT_TTL", 24*time.Hour)
+	if err != nil {
+		return Config{}, fmt.Errorf("config load: %w", err)
+	}
+
+	openAITimeout, err := parseDurationEnv("OPENAI_TIMEOUT", 20*time.Second)
 	if err != nil {
 		return Config{}, fmt.Errorf("config load: %w", err)
 	}
@@ -34,6 +43,10 @@ func Load() (Config, error) {
 		JWTTTL:        jwtTTL,
 		AuthCookieKey: getEnvOrDefault("AUTH_COOKIE_NAME", "auth_token"),
 		Env:           getEnvOrDefault("ENV", "development"),
+
+		OpenAIAPIKey:  os.Getenv("OPENAI_API_KEY"),
+		OpenAIModel:   getEnvOrDefault("OPENAI_MODEL", "gpt-5-nano"),
+		OpenAITimeout: openAITimeout,
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -42,6 +55,10 @@ func Load() (Config, error) {
 
 	if cfg.JWTSecret == "" {
 		return Config{}, fmt.Errorf("config load: JWT_SECRET is required")
+	}
+
+	if cfg.OpenAIAPIKey == "" {
+		return Config{}, fmt.Errorf("config load: OPENAI_API_KEY is required")
 	}
 
 	return cfg, nil
