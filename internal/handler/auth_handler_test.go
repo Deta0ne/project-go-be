@@ -21,7 +21,7 @@ func newTestHandler(t *testing.T) (*handler.AuthHandler, *service.AuthService) {
 	if err != nil {
 		t.Fatalf("create auth service: %v", err)
 	}
-	return handler.NewAuthHandler(svc, "auth_token", time.Hour, "development"), svc
+	return handler.NewAuthHandler(svc, "auth_token", time.Hour, http.SameSiteLaxMode, false), svc
 }
 
 func TestAuthHandler_Register(t *testing.T) {

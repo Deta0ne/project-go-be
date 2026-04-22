@@ -15,10 +15,11 @@ import (
 const maxRequestBodyBytes = 1 << 20 // 1 MB
 
 type AuthHandler struct {
-	authService domain.AuthServicer
-	cookieName  string
-	tokenTTL    time.Duration
-	env         string
+	authService    domain.AuthServicer
+	cookieName     string
+	tokenTTL       time.Duration
+	cookieSameSite http.SameSite
+	cookieSecure   bool
 }
 
 type authRequest struct {
@@ -26,12 +27,24 @@ type authRequest struct {
 	Password string `json:"password"`
 }
 
-func NewAuthHandler(authService domain.AuthServicer, cookieName string, tokenTTL time.Duration, env string) *AuthHandler {
+// NewAuthHandler wires the auth service plus the cookie attributes used for
+// login/logout Set-Cookie headers. SameSite + Secure must be configured
+// explicitly because browser cross-origin credential rules depend on them
+// (SameSite=None + Secure=true is required when the FE runs on a different
+// origin from the API).
+func NewAuthHandler(
+	authService domain.AuthServicer,
+	cookieName string,
+	tokenTTL time.Duration,
+	cookieSameSite http.SameSite,
+	cookieSecure bool,
+) *AuthHandler {
 	return &AuthHandler{
-		authService: authService,
-		cookieName:  cookieName,
-		tokenTTL:    tokenTTL,
-		env:         env,
+		authService:    authService,
+		cookieName:     cookieName,
+		tokenTTL:       tokenTTL,
+		cookieSameSite: cookieSameSite,
+		cookieSecure:   cookieSecure,
 	}
 }
 
@@ -92,8 +105,8 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Now().Add(h.tokenTTL),
 		MaxAge:   int(h.tokenTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   h.env == "production",
-		SameSite: http.SameSiteStrictMode,
+		Secure:   h.cookieSecure,
+		SameSite: h.cookieSameSite,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -109,8 +122,8 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   h.env == "production",
-		SameSite: http.SameSiteStrictMode,
+		Secure:   h.cookieSecure,
+		SameSite: h.cookieSameSite,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{
