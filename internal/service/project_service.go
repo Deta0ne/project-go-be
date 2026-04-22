@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/Deta0ne/project-go-be/internal/domain"
 	"github.com/oklog/ulid/v2"
@@ -24,10 +26,17 @@ const (
 type ProjectService struct {
 	projects domain.ProjectRepository
 	members  domain.MembershipRepository
+	roadmaps domain.RoadmapRepository
+	ai       domain.RoadmapGenerator
 }
 
-func NewProjectService(projects domain.ProjectRepository, members domain.MembershipRepository) *ProjectService {
-	return &ProjectService{projects: projects, members: members}
+func NewProjectService(
+	projects domain.ProjectRepository,
+	members domain.MembershipRepository,
+	roadmaps domain.RoadmapRepository,
+	ai domain.RoadmapGenerator,
+) *ProjectService {
+	return &ProjectService{projects: projects, members: members, roadmaps: roadmaps, ai: ai}
 }
 
 // requireRoleAtLeast is the central authorization gate used by every mutating method.
@@ -47,58 +56,146 @@ func (s *ProjectService) requireRoleAtLeast(ctx context.Context, projectID, user
 	return role, nil
 }
 
-func (s *ProjectService) Create(ctx context.Context, callerID, name, description string) (*domain.Project, error) {
+// Create runs validate -> AI -> atomic insert. The AI call happens BEFORE the
+// transaction starts so a transient OpenAI failure never leaves a half-created
+// project behind and we don't hold a DB connection while waiting on a network
+// call to OpenAI.
+func (s *ProjectService) Create(ctx context.Context, callerID, name, description string) (*domain.Project, *domain.Roadmap, error) {
+	start := time.Now()
+	slog.Info("project.create start",
+		"caller_id", callerID,
+		"name_len", len(strings.TrimSpace(name)),
+		"description_len", len(description),
+	)
+
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return nil, domain.ErrProjectNameEmpty
+		slog.Warn("project.create rejected", "reason", "name_empty", "caller_id", callerID)
+		return nil, nil, domain.ErrProjectNameEmpty
 	}
 	if len(name) > projectNameMaxLen {
-		return nil, fmt.Errorf("create project: name too long")
+		slog.Warn("project.create rejected", "reason", "name_too_long", "caller_id", callerID, "len", len(name))
+		return nil, nil, fmt.Errorf("create project: name too long")
 	}
 	if len(description) > projectDescriptionMaxLen {
-		return nil, fmt.Errorf("create project: description too long")
+		slog.Warn("project.create rejected", "reason", "description_too_long", "caller_id", callerID, "len", len(description))
+		return nil, nil, fmt.Errorf("create project: description too long")
 	}
-	if err := validateDescriptionPayload(description); err != nil {
-		return nil, err
+
+	projectID := ulid.Make().String()
+	brief, err := buildBrief(projectID, name, description)
+	if err != nil {
+		slog.Warn("project.create rejected",
+			"reason", "invalid_description",
+			"caller_id", callerID,
+			"project_id", projectID,
+			"err", err,
+		)
+		return nil, nil, err
+	}
+	slog.Debug("project.create validated",
+		"project_id", projectID,
+		"caller_id", callerID,
+	)
+
+	generated, err := s.ai.Generate(ctx, brief)
+	if err != nil {
+		// Sentinels (ErrRoadmapGenerationTimeout/Failed) are wrapped by the
+		// generator already; propagate untouched so the handler can map to
+		// 504/502 respectively.
+		slog.Error("project.create ai_failed",
+			"project_id", projectID,
+			"caller_id", callerID,
+			"elapsed", time.Since(start).Round(time.Millisecond),
+			"err", err,
+		)
+		return nil, nil, err
 	}
 
 	project := &domain.Project{
-		ID:          ulid.Make().String(),
+		ID:          projectID,
 		Name:        name,
 		Description: description,
 	}
-
-	if err := s.projects.Create(ctx, project, callerID); err != nil {
-		return nil, fmt.Errorf("create project: %w", err)
+	// RawPayload is the exact JSON the model produced — persist verbatim and
+	// forward to the handler. No double marshal.
+	roadmap := &domain.Roadmap{
+		ProjectID: projectID,
+		Model:     generated.Model,
+		Payload:   generated.RawPayload,
 	}
-	return project, nil
+
+	if err := s.projects.Create(ctx, project, callerID, roadmap); err != nil {
+		slog.Error("project.create db_failed",
+			"project_id", projectID,
+			"caller_id", callerID,
+			"elapsed", time.Since(start).Round(time.Millisecond),
+			"err", err,
+		)
+		return nil, nil, fmt.Errorf("create project: %w", err)
+	}
+
+	slog.Info("project.create ok",
+		"project_id", projectID,
+		"caller_id", callerID,
+		"model", generated.Model,
+		"items", len(generated.Payload.Items),
+		"elapsed", time.Since(start).Round(time.Millisecond),
+	)
+	return project, roadmap, nil
 }
 
 // validateDescriptionPayload ensures the description string carries a JSON object
 // with all required keys. Values must be non-empty strings; extra keys are ignored
 // so the frontend stays free to enrich the payload.
 func validateDescriptionPayload(raw string) error {
+	_, err := parseDescriptionPayload(raw)
+	return err
+}
+
+// parseDescriptionPayload validates AND returns the parsed payload so the AI
+// brief can reuse the values without parsing JSON twice.
+func parseDescriptionPayload(raw string) (map[string]string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return domain.ErrProjectDescriptionInvalid
+		return nil, domain.ErrProjectDescriptionInvalid
 	}
 
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-		return domain.ErrProjectDescriptionInvalid
+		return nil, domain.ErrProjectDescriptionInvalid
 	}
 
+	out := make(map[string]string, len(requiredDescriptionFields))
 	for _, key := range requiredDescriptionFields {
 		v, ok := payload[key]
 		if !ok {
-			return domain.ErrProjectDescriptionIncomplete
+			return nil, domain.ErrProjectDescriptionIncomplete
 		}
 		s, ok := v.(string)
 		if !ok || strings.TrimSpace(s) == "" {
-			return domain.ErrProjectDescriptionIncomplete
+			return nil, domain.ErrProjectDescriptionIncomplete
 		}
+		out[key] = strings.TrimSpace(s)
 	}
-	return nil
+	return out, nil
+}
+
+// buildBrief turns the JSON-encoded description into the structured input the
+// AI generator consumes. Returns the same sentinel errors as the validator so
+// callers can react identically.
+func buildBrief(projectID, name, description string) (domain.ProjectBrief, error) {
+	fields, err := parseDescriptionPayload(description)
+	if err != nil {
+		return domain.ProjectBrief{}, err
+	}
+	return domain.ProjectBrief{
+		ProjectID:         projectID,
+		Name:              name,
+		Description:       fields["description"],
+		Team:              fields["team"],
+		EstimatedDuration: fields["estimatedDuration"],
+	}, nil
 }
 
 func (s *ProjectService) Get(ctx context.Context, callerID, projectID string) (*domain.Project, error) {
@@ -274,6 +371,89 @@ func (s *ProjectService) RemoveMember(ctx context.Context, callerID, projectID, 
 		return fmt.Errorf("remove member: %w", err)
 	}
 	return nil
+}
+
+// GetRoadmap returns the latest persisted roadmap for the project. Membership
+// is required; non-members get a not-found-like error to avoid leaking project
+// existence (handler maps to 404).
+func (s *ProjectService) GetRoadmap(ctx context.Context, callerID, projectID string) (*domain.Roadmap, error) {
+	if _, err := s.requireRoleAtLeast(ctx, projectID, callerID, domain.RoleMember); err != nil {
+		return nil, err
+	}
+	roadmap, err := s.roadmaps.GetByProjectID(ctx, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("get roadmap: %w", err)
+	}
+	return roadmap, nil
+}
+
+// RegenerateRoadmap re-runs the AI generator against the current project
+// description and upserts the result. Requires co_owner+. Useful when the
+// initial generation failed (and the project was therefore not created), OR
+// after a project description update where the FE wants a refreshed roadmap.
+func (s *ProjectService) RegenerateRoadmap(ctx context.Context, callerID, projectID string) (*domain.Roadmap, error) {
+	start := time.Now()
+	slog.Info("project.regenerate_roadmap start",
+		"project_id", projectID,
+		"caller_id", callerID,
+	)
+
+	if _, err := s.requireRoleAtLeast(ctx, projectID, callerID, domain.RoleCoOwner); err != nil {
+		slog.Warn("project.regenerate_roadmap rejected",
+			"reason", "auth",
+			"project_id", projectID,
+			"caller_id", callerID,
+			"err", err,
+		)
+		return nil, err
+	}
+	project, err := s.projects.GetByID(ctx, projectID)
+	if err != nil {
+		slog.Error("project.regenerate_roadmap load_failed",
+			"project_id", projectID,
+			"err", err,
+		)
+		return nil, fmt.Errorf("regenerate roadmap: load project: %w", err)
+	}
+	brief, err := buildBrief(project.ID, project.Name, project.Description)
+	if err != nil {
+		slog.Warn("project.regenerate_roadmap invalid_description",
+			"project_id", projectID,
+			"err", err,
+		)
+		return nil, err
+	}
+
+	generated, err := s.ai.Generate(ctx, brief)
+	if err != nil {
+		slog.Error("project.regenerate_roadmap ai_failed",
+			"project_id", projectID,
+			"elapsed", time.Since(start).Round(time.Millisecond),
+			"err", err,
+		)
+		return nil, err
+	}
+	roadmap := &domain.Roadmap{
+		ProjectID: project.ID,
+		Model:     generated.Model,
+		Payload:   generated.RawPayload,
+	}
+	if err := s.roadmaps.Save(ctx, roadmap); err != nil {
+		slog.Error("project.regenerate_roadmap save_failed",
+			"project_id", projectID,
+			"err", err,
+		)
+		return nil, fmt.Errorf("regenerate roadmap: %w", err)
+	}
+
+	slog.Info("project.regenerate_roadmap ok",
+		"project_id", projectID,
+		"caller_id", callerID,
+		"model", generated.Model,
+		"items", len(generated.Payload.Items),
+		"elapsed", time.Since(start).Round(time.Millisecond),
+	)
+	return roadmap, nil
 }
 
 // Compile-time assertion that ProjectService satisfies the domain interface.

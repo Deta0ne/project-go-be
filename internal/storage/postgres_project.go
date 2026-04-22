@@ -36,9 +36,11 @@ func (r *PostgresProjectRepository) Init(ctx context.Context) error {
 	return nil
 }
 
-// Create inserts the project and the creator's owner-membership in a single transaction
-// so that we never end up with an ownerless project on partial failure.
-func (r *PostgresProjectRepository) Create(ctx context.Context, project *domain.Project, creatorID string) error {
+// Create inserts the project, the creator's owner-membership AND (when supplied)
+// the AI-generated roadmap inside a single transaction so we never end up with
+// an ownerless project — or a project visible to the API without its roadmap —
+// on partial failure.
+func (r *PostgresProjectRepository) Create(ctx context.Context, project *domain.Project, creatorID string, roadmap *domain.Roadmap) error {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("create project: begin tx: %w", err)
@@ -62,6 +64,14 @@ func (r *PostgresProjectRepository) Create(ctx context.Context, project *domain.
 	`
 	if _, err := tx.Exec(ctx, insertOwner, project.ID, creatorID, string(domain.RoleOwner)); err != nil {
 		return fmt.Errorf("create project: insert owner membership: %w", err)
+	}
+
+	if roadmap != nil {
+		// ProjectID may be set by the caller, but we enforce consistency here.
+		roadmap.ProjectID = project.ID
+		if err := insertRoadmapTx(ctx, tx, roadmap); err != nil {
+			return fmt.Errorf("create project: %w", err)
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

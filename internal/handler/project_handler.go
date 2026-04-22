@@ -36,6 +36,13 @@ type updateMemberRoleRequest struct {
 	Role string `json:"role"`
 }
 
+// createProjectResponse wraps the project + AI-generated roadmap so the FE
+// gets everything it needs to render the planning view in a single round-trip.
+type createProjectResponse struct {
+	Project *domain.Project `json:"project"`
+	Roadmap *domain.Roadmap `json:"roadmap"`
+}
+
 func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	callerID, ok := domain.UserIDFromContext(r.Context())
 	if !ok {
@@ -49,12 +56,12 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	project, err := h.projects.Create(r.Context(), callerID, req.Name, req.Description)
+	project, roadmap, err := h.projects.Create(r.Context(), callerID, req.Name, req.Description)
 	if err != nil {
 		writeProjectError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, project)
+	writeJSON(w, http.StatusCreated, createProjectResponse{Project: project, Roadmap: roadmap})
 }
 
 func (h *ProjectHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -234,6 +241,44 @@ func (h *ProjectHandler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *ProjectHandler) GetRoadmap(w http.ResponseWriter, r *http.Request) {
+	callerID, ok := domain.UserIDFromContext(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		writeJSONError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	roadmap, err := h.projects.GetRoadmap(r.Context(), callerID, projectID)
+	if err != nil {
+		writeProjectError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, roadmap)
+}
+
+func (h *ProjectHandler) RegenerateRoadmap(w http.ResponseWriter, r *http.Request) {
+	callerID, ok := domain.UserIDFromContext(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	projectID := r.PathValue("id")
+	if projectID == "" {
+		writeJSONError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	roadmap, err := h.projects.RegenerateRoadmap(r.Context(), callerID, projectID)
+	if err != nil {
+		writeProjectError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, roadmap)
+}
+
 // writeProjectError centralizes the sentinel-error -> HTTP-status mapping for the
 // project + membership domain. Membership-related "not member" errors are mapped
 // to 403 (after a route-level membership check); for the Get endpoint we collapse
@@ -263,6 +308,12 @@ func writeProjectError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusBadRequest, "project description must include description, team and estimatedDuration")
 	case errors.Is(err, domain.ErrUserNotFound):
 		writeJSONError(w, http.StatusNotFound, "user not found")
+	case errors.Is(err, domain.ErrRoadmapGenerationTimeout):
+		writeJSONError(w, http.StatusGatewayTimeout, "roadmap generation timed out")
+	case errors.Is(err, domain.ErrRoadmapGenerationFailed):
+		writeJSONError(w, http.StatusBadGateway, "roadmap generation failed")
+	case errors.Is(err, domain.ErrRoadmapNotFound):
+		writeJSONError(w, http.StatusNotFound, "roadmap not found")
 	default:
 		writeJSONError(w, http.StatusInternalServerError, "internal server error")
 	}

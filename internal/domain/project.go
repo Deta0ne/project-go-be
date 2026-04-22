@@ -89,8 +89,10 @@ type ProjectUpdate struct {
 // Implementations live in internal/storage and MUST use parameterized queries.
 type ProjectRepository interface {
 	Init(ctx context.Context) error
-	// Create inserts the project AND the creator's owner membership atomically.
-	Create(ctx context.Context, project *Project, creatorID string) error
+	// Create inserts the project, the creator's owner membership AND (when
+	// non-nil) the AI-generated roadmap atomically in a single transaction.
+	// Passing roadmap == nil keeps the project-only insert behavior.
+	Create(ctx context.Context, project *Project, creatorID string, roadmap *Roadmap) error
 	GetByID(ctx context.Context, id string) (*Project, error)
 	// ListForUser returns every project the given user belongs to (any role), newest first.
 	ListForUser(ctx context.Context, userID string, limit, offset int) ([]Project, error)
@@ -100,7 +102,9 @@ type ProjectRepository interface {
 
 // ProjectServicer is the business contract handlers depend on.
 type ProjectServicer interface {
-	Create(ctx context.Context, callerID, name, description string) (*Project, error)
+	// Create returns both the persisted project and the AI-generated roadmap
+	// produced as part of the same atomic flow.
+	Create(ctx context.Context, callerID, name, description string) (*Project, *Roadmap, error)
 	Get(ctx context.Context, callerID, projectID string) (*Project, error)
 	List(ctx context.Context, callerID string, limit, offset int) ([]Project, error)
 	Update(ctx context.Context, callerID, projectID string, patch ProjectUpdate) (*Project, error)
@@ -110,4 +114,11 @@ type ProjectServicer interface {
 	AddMember(ctx context.Context, callerID, projectID, targetUserID string, role Role) (*Membership, error)
 	UpdateMemberRole(ctx context.Context, callerID, projectID, targetUserID string, role Role) (*Membership, error)
 	RemoveMember(ctx context.Context, callerID, projectID, targetUserID string) error
+
+	// GetRoadmap returns the latest persisted roadmap for the project. Caller
+	// must be a project member.
+	GetRoadmap(ctx context.Context, callerID, projectID string) (*Roadmap, error)
+	// RegenerateRoadmap re-runs the AI generation for an existing project and
+	// upserts the result. Requires co_owner+ role.
+	RegenerateRoadmap(ctx context.Context, callerID, projectID string) (*Roadmap, error)
 }
