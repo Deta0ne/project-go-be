@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,10 +23,13 @@ type AuthService struct {
 
 // authClaims is an internal JWT payload type; unexported because callers receive *domain.Claims.
 type authClaims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
+	UserID   string `json:"user_id"`
+	Email    string `json:"email"`
+	Username string `json:"username"`
 	jwt.RegisteredClaims
 }
+
+var usernameRegex = regexp.MustCompile(`^[a-z0-9_]{3,30}$`)
 
 func NewAuthService(userRepo domain.UserRepository, jwtSecret string, jwtIssuer string, jwtTTL time.Duration) (*AuthService, error) {
 	if jwtSecret == "" {
@@ -40,10 +44,17 @@ func NewAuthService(userRepo domain.UserRepository, jwtSecret string, jwtIssuer 
 	}, nil
 }
 
-func (s *AuthService) Register(ctx context.Context, email string, password string) (*domain.User, error) {
+func (s *AuthService) Register(ctx context.Context, email, password, username string) (*domain.User, error) {
 	normalizedEmail := strings.ToLower(strings.TrimSpace(email))
+	normalizedUsername := strings.ToLower(strings.TrimSpace(username))
 	if normalizedEmail == "" {
 		return nil, domain.ErrEmailInvalid
+	}
+	if normalizedUsername == "" {
+		return nil, domain.ErrUsernameRequired
+	}
+	if !usernameRegex.MatchString(normalizedUsername) {
+		return nil, domain.ErrUsernameInvalid
 	}
 	if len(password) < 8 {
 		return nil, domain.ErrPasswordTooShort
@@ -57,11 +68,12 @@ func (s *AuthService) Register(ctx context.Context, email string, password strin
 	user := &domain.User{
 		ID:           ulid.Make().String(),
 		Email:        normalizedEmail,
+		Username:     normalizedUsername,
 		PasswordHash: string(hashedPassword),
 	}
 
 	if err := s.userRepo.Create(ctx, user); err != nil {
-		if errors.Is(err, domain.ErrEmailAlreadyExists) {
+		if errors.Is(err, domain.ErrEmailAlreadyExists) || errors.Is(err, domain.ErrUsernameExists) {
 			return nil, err
 		}
 		return nil, fmt.Errorf("register: create user: %w", err)
@@ -114,16 +126,18 @@ func (s *AuthService) ParseToken(tokenString string) (*domain.Claims, error) {
 	}
 
 	return &domain.Claims{
-		UserID: raw.UserID,
-		Email:  raw.Email,
+		UserID:   raw.UserID,
+		Email:    raw.Email,
+		Username: raw.Username,
 	}, nil
 }
 
 func (s *AuthService) generateToken(user *domain.User) (string, error) {
 	now := time.Now().UTC()
 	claims := authClaims{
-		UserID: user.ID,
-		Email:  user.Email,
+		UserID:   user.ID,
+		Email:    user.Email,
+		Username: user.Username,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.jwtIssuer,
 			Subject:   user.ID,

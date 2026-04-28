@@ -16,6 +16,14 @@ type ChatService struct {
 	members  domain.MembershipRepository
 	users    domain.UserRepository
 	hub      *realtime.Hub
+	agent    domain.AgentNotifier
+	handle   string
+	agentID  string
+}
+
+type userDisplay struct {
+	email    string
+	username string
 }
 
 func NewChatService(
@@ -23,8 +31,19 @@ func NewChatService(
 	members domain.MembershipRepository,
 	users domain.UserRepository,
 	hub *realtime.Hub,
+	agent domain.AgentNotifier,
+	handle string,
+	agentID string,
 ) *ChatService {
-	return &ChatService{messages: messages, members: members, users: users, hub: hub}
+	return &ChatService{
+		messages: messages,
+		members:  members,
+		users:    users,
+		hub:      hub,
+		agent:    agent,
+		handle:   handle,
+		agentID:  agentID,
+	}
 }
 
 // requireMembership is the authorization gate for every chat operation.
@@ -72,9 +91,11 @@ func (s *ChatService) SendMessage(ctx context.Context, callerID, projectID, cont
 	}
 
 	view := &domain.MessageView{
-		Message:   *msg,
-		UserEmail: s.resolveUserEmail(ctx, callerID),
+		Message: *msg,
 	}
+	display := s.resolveUserDisplay(ctx, callerID)
+	view.UserEmail = display.email
+	view.UserUsername = display.username
 	s.hub.Publish(projectID, *view)
 
 	slog.Info("chat.send_message ok",
@@ -82,25 +103,30 @@ func (s *ChatService) SendMessage(ctx context.Context, callerID, projectID, cont
 		"caller_id", callerID,
 		"message_id", msg.ID,
 	)
+	if s.agent != nil && callerID != s.agentID && containsAgentMention(content, s.handle) {
+		go s.agent.OnMention(context.Background(), callerID, view.UserEmail, projectID, *view)
+	}
 	return view, nil
 }
 
-// resolveUserEmail returns the authenticated user's email. Fast path: the
+// resolveUserDisplay returns the authenticated user's email and username. Fast path: the
 // JWT claims already in the context (populated by auth middleware). Slow
 // path: users repo lookup — only reached for non-HTTP callers (future
 // tests, internal tooling) that bypass the middleware. A lookup failure
 // is logged but does not fail the parent operation; an empty string flows
 // through to the view and the frontend can treat it as "unknown sender".
-func (s *ChatService) resolveUserEmail(ctx context.Context, userID string) string {
-	if email, ok := domain.UserEmailFromContext(ctx); ok {
-		return email
+func (s *ChatService) resolveUserDisplay(ctx context.Context, userID string) userDisplay {
+	email, emailOK := domain.UserEmailFromContext(ctx)
+	username, usernameOK := domain.UsernameFromContext(ctx)
+	if emailOK || usernameOK {
+		return userDisplay{email: email, username: username}
 	}
 	user, err := s.users.GetByID(ctx, userID)
 	if err != nil {
-		slog.Warn("chat.email_lookup_failed", "user_id", userID, "err", err)
-		return ""
+		slog.Warn("chat.user_lookup_failed", "user_id", userID, "err", err)
+		return userDisplay{}
 	}
-	return user.Email
+	return userDisplay{email: user.Email, username: user.Username}
 }
 
 func (s *ChatService) ListMessages(ctx context.Context, callerID, projectID, beforeID string, limit int) ([]domain.MessageView, error) {
@@ -154,3 +180,11 @@ func (s *ChatService) Subscribe(ctx context.Context, callerID, projectID string)
 }
 
 var _ domain.ChatServicer = (*ChatService)(nil)
+
+func containsAgentMention(content, handle string) bool {
+	handle = strings.TrimSpace(handle)
+	if handle == "" {
+		return false
+	}
+	return strings.Contains(strings.ToLower(content), "@"+strings.ToLower(handle))
+}

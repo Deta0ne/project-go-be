@@ -30,3 +30,17 @@ func (s *UserService) GetPublicProfile(ctx context.Context, userID string) (*dom
 	profile := user.ToPublic()
 	return &profile, nil
 }
+
+// GetProfileByUsername returns the non-sensitive profile of any user by Username.
+func (s *UserService) GetProfileByUsername(ctx context.Context, username string) (*domain.PublicProfile, error) {
+	user, err := s.userRepo.GetByUsername(ctx, username)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			return nil, domain.ErrUserNotFound
+		}
+		return nil, fmt.Errorf("get public profile by username: %w", err)
+	}
+
+	profile := user.ToPublic()
+	return &profile, nil
+}

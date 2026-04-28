@@ -13,6 +13,7 @@ import (
 
 	"github.com/Deta0ne/project-go-be/internal/ai"
 	"github.com/Deta0ne/project-go-be/internal/config"
+	"github.com/Deta0ne/project-go-be/internal/domain"
 	"github.com/Deta0ne/project-go-be/internal/handler"
 	"github.com/Deta0ne/project-go-be/internal/middleware"
 	"github.com/Deta0ne/project-go-be/internal/realtime"
@@ -75,6 +76,9 @@ func main() {
 			log.Fatalf("init %s repository: %v", step.name, err)
 		}
 	}
+	if err := userRepo.EnsureAgentUser(ctx, cfg.AgentUserID, cfg.AgentUserEmail, cfg.AgentUsername); err != nil {
+		log.Fatalf("ensure agent user: %v", err)
+	}
 
 	authService, err := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.JWTIssuer, cfg.JWTTTL)
 	if err != nil {
@@ -82,17 +86,33 @@ func main() {
 	}
 
 	aiClient := ai.NewOpenAIClient(cfg.OpenAIAPIKey, cfg.OpenAIModel, cfg.OpenAITimeout)
+	agentClient := ai.NewAgentClient(cfg.OpenAIAPIKey, cfg.AgentModel, cfg.AgentTimeout)
 
 	hub := realtime.NewHub()
 
 	userService := service.NewUserService(userRepo)
 	projectService := service.NewProjectService(projectRepo, memberRepo, roadmapRepo, aiClient)
 	taskService := service.NewTaskService(taskRepo, memberRepo)
-	chatService := service.NewChatService(messageRepo, memberRepo, userRepo, hub)
+	var agentService domain.AgentServicer
+	if cfg.AgentEnabled {
+		agentService = service.NewAgentService(
+			agentClient,
+			taskService,
+			projectService,
+			memberRepo,
+			messageRepo,
+			hub,
+			userService,
+			cfg.AgentHandle,
+			cfg.AgentUserID,
+			cfg.AgentTimeout,
+		)
+	}
+	chatService := service.NewChatService(messageRepo, memberRepo, userRepo, hub, agentService, cfg.AgentHandle, cfg.AgentUserID)
 
 	authHandler := handler.NewAuthHandler(authService, cfg.AuthCookieKey, cfg.JWTTTL, cfg.CookieSameSite, cfg.CookieSecure)
 	userHandler := handler.NewUserHandler(userService)
-	projectHandler := handler.NewProjectHandler(projectService)
+	projectHandler := handler.NewProjectHandler(projectService, userRepo)
 	taskHandler := handler.NewTaskHandler(taskService)
 	chatHandler := handler.NewChatHandler(chatService, cfg.AllowedOrigins)
 	authMiddleware := middleware.AuthMiddleware(authService, cfg.AuthCookieKey)

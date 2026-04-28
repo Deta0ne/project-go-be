@@ -34,6 +34,14 @@ type Config struct {
 	OpenAIAPIKey  string
 	OpenAIModel   string
 	OpenAITimeout time.Duration
+
+	AgentEnabled   bool
+	AgentHandle    string
+	AgentModel     string
+	AgentTimeout   time.Duration
+	AgentUserID    string
+	AgentUserEmail string
+	AgentUsername  string
 }
 
 func Load() (Config, error) {
@@ -45,6 +53,10 @@ func Load() (Config, error) {
 	}
 
 	openAITimeout, err := parseDurationEnv("OPENAI_TIMEOUT", 20*time.Second)
+	if err != nil {
+		return Config{}, fmt.Errorf("config load: %w", err)
+	}
+	agentTimeout, err := parseDurationEnv("AGENT_TIMEOUT", 60*time.Second)
 	if err != nil {
 		return Config{}, fmt.Errorf("config load: %w", err)
 	}
@@ -72,6 +84,14 @@ func Load() (Config, error) {
 		OpenAIAPIKey:  os.Getenv("OPENAI_API_KEY"),
 		OpenAIModel:   getEnvOrDefault("OPENAI_MODEL", "gpt-5-nano"),
 		OpenAITimeout: openAITimeout,
+
+		AgentEnabled:   parseBoolEnv("AGENT_ENABLED", true),
+		AgentHandle:    getEnvOrDefault("AGENT_HANDLE", "Samaritan"),
+		AgentModel:     getEnvOrDefault("AGENT_MODEL", "gpt-4o-mini"),
+		AgentTimeout:   agentTimeout,
+		AgentUserID:    getEnvOrDefault("AGENT_USER_ID", "01J000000000000000SAMARIT"),
+		AgentUserEmail: getEnvOrDefault("AGENT_USER_EMAIL", "samaritan@agent.local"),
+		AgentUsername:  getEnvOrDefault("AGENT_USERNAME", "samaritan"),
 	}
 
 	if cfg.DatabaseURL == "" {

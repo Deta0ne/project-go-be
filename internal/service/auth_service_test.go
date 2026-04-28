@@ -26,6 +26,7 @@ func TestAuthService_Register(t *testing.T) {
 		name          string
 		email         string
 		password      string
+		username      string
 		setup         func(svc *service.AuthService)
 		expectedError error
 	}{
@@ -33,28 +34,56 @@ func TestAuthService_Register(t *testing.T) {
 			name:          "valid registration",
 			email:         "test@test.com",
 			password:      "secret123",
+			username:      "test_user",
 			expectedError: nil,
 		},
 		{
 			name:          "empty email",
 			email:         "",
 			password:      "secret123",
+			username:      "test_user",
 			expectedError: domain.ErrEmailInvalid,
 		},
 		{
 			name:          "short password",
 			email:         "test2@test.com",
 			password:      "123",
+			username:      "test_user",
 			expectedError: domain.ErrPasswordTooShort,
 		},
 		{
 			name:     "duplicate email",
 			email:    "duplicate@test.com",
 			password: "secret123",
+			username: "test_user",
 			setup: func(svc *service.AuthService) {
-				_, _ = svc.Register(context.Background(), "duplicate@test.com", "secret123")
+				_, _ = svc.Register(context.Background(), "duplicate@test.com", "secret123", "existing_user")
 			},
 			expectedError: domain.ErrEmailAlreadyExists,
+		},
+		{
+			name:          "missing username",
+			email:         "test3@test.com",
+			password:      "secret123",
+			username:      "",
+			expectedError: domain.ErrUsernameRequired,
+		},
+		{
+			name:          "invalid username format",
+			email:         "test4@test.com",
+			password:      "secret123",
+			username:      "bad-username",
+			expectedError: domain.ErrUsernameInvalid,
+		},
+		{
+			name:     "duplicate username",
+			email:    "unique1@test.com",
+			password: "secret123",
+			username: "sameuser",
+			setup: func(svc *service.AuthService) {
+				_, _ = svc.Register(context.Background(), "unique2@test.com", "secret123", "sameuser")
+			},
+			expectedError: domain.ErrUsernameExists,
 		},
 	}
 
@@ -66,7 +95,7 @@ func TestAuthService_Register(t *testing.T) {
 				tt.setup(svc)
 			}
 
-			_, err := svc.Register(context.Background(), tt.email, tt.password)
+			_, err := svc.Register(context.Background(), tt.email, tt.password, tt.username)
 
 			if tt.expectedError != nil {
 				if err == nil {
@@ -119,7 +148,7 @@ func TestAuthService_Login(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := newTestAuthService(t)
-			_, _ = svc.Register(context.Background(), "test@test.com", "secret123")
+			_, _ = svc.Register(context.Background(), "test@test.com", "secret123", "test_user")
 
 			token, user, err := svc.Login(context.Background(), tt.email, tt.password)
 

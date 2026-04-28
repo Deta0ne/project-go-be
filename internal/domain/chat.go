@@ -34,7 +34,8 @@ type Message struct {
 // from a single response without a second round trip to /users/{id}.
 type MessageView struct {
 	Message
-	UserEmail string `json:"user_email"`
+	UserEmail    string `json:"user_email"`
+	UserUsername string `json:"user_username"`
 }
 
 // MessageRepository defines persistence operations for project_messages.
@@ -48,6 +49,11 @@ type MessageRepository interface {
 	ListByProject(ctx context.Context, projectID, beforeID string, limit int) ([]MessageView, error)
 	GetByID(ctx context.Context, id string) (*Message, error)
 	Delete(ctx context.Context, id string) error
+}
+
+// MessagePublisher is the interface for fanning out messages to real-time subscribers.
+type MessagePublisher interface {
+	Publish(projectID string, msg MessageView)
 }
 
 // ChatServicer is the business contract handlers depend on.

@@ -67,7 +67,7 @@ func (r *PostgresMessageRepository) ListByProject(ctx context.Context, projectID
 	)
 	if beforeID == "" {
 		const query = `
-			SELECT m.id, m.project_id, m.user_id, m.content, m.created_at, m.edited_at, u.email
+			SELECT m.id, m.project_id, m.user_id, m.content, m.created_at, m.edited_at, u.email, u.username
 			FROM project_messages m
 			INNER JOIN users u ON u.id = m.user_id
 			WHERE m.project_id = $1
@@ -77,7 +77,7 @@ func (r *PostgresMessageRepository) ListByProject(ctx context.Context, projectID
 		rows, err = r.pool.Query(ctx, query, projectID, limit)
 	} else {
 		const query = `
-			SELECT m.id, m.project_id, m.user_id, m.content, m.created_at, m.edited_at, u.email
+			SELECT m.id, m.project_id, m.user_id, m.content, m.created_at, m.edited_at, u.email, u.username
 			FROM project_messages m
 			INNER JOIN users u ON u.id = m.user_id
 			WHERE m.project_id = $1 AND m.id < $2
@@ -96,7 +96,7 @@ func (r *PostgresMessageRepository) ListByProject(ctx context.Context, projectID
 		var v domain.MessageView
 		if err := rows.Scan(
 			&v.ID, &v.ProjectID, &v.UserID, &v.Content,
-			&v.CreatedAt, &v.EditedAt, &v.UserEmail,
+			&v.CreatedAt, &v.EditedAt, &v.UserEmail, &v.UserUsername,
 		); err != nil {
 			return nil, fmt.Errorf("list messages: scan: %w", err)
 		}
