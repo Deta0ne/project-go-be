@@ -21,7 +21,7 @@ const (
 	// agentMaxCompletionTokens caps the agent's output. Tool-calling turns
 	// rarely need long prose; bounding the budget reduces tail latency and
 	// prevents a runaway model from consuming the whole timeout window.
-	agentMaxCompletionTokens = 1500
+	agentMaxCompletionTokens = 128000
 
 	// agentRetryAttempts: 1 = no retry, 2 = single retry. We mirror the
 	// OpenAI client's "retry once on transient failure" policy. More retries

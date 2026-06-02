@@ -30,11 +30,11 @@ const (
 
 	// defaultAgentTotalTimeout caps the WHOLE agent run (all turns + tools).
 	// Used when the caller's NewAgentService timeout argument is <= 0.
-	defaultAgentTotalTimeout = 60 * time.Second
+	defaultAgentTotalTimeout = 300 * time.Second
 
 	// defaultAgentTurnTimeout caps a SINGLE LLM call. We split the total
 	// budget into per-turn slots so one slow turn can't starve the rest.
-	defaultAgentTurnTimeout = 25 * time.Second
+	defaultAgentTurnTimeout = 120 * time.Second
 
 	// quickFailMessage is sent when the agent is already busy on this
 	// project. Short reply, no LLM call, fast feedback to the user.
@@ -392,7 +392,8 @@ func agentSystemPrompt(handle, projectID, callerRole, callerID string) string {
 		"Unless user explicitly says another project, ALWAYS use current chat project and do not ask for project ID. " +
 		"Never repeat the same tool+arguments call. " +
 		"If required data is missing (task_id/title/user_id), ask a short clarification instead of chaining tools. " +
-		"Never invent IDs. If an action fails due to permissions, explain clearly."
+		"Never invent IDs. If an action fails due to permissions, explain clearly. " +
+		"OUTPUT FORMATTING RULES: 1. Format dates cleanly (e.g. DD.MM.YYYY). 2. NEVER show raw database IDs (task IDs, user IDs, etc) to the user. 3. Show only usernames, never user IDs. 4. Capitalize the first letter of Status and Priority (e.g. Todo, High)."
 }
 
 func (s *AgentService) buildTools() []domain.AgentToolSpec {
