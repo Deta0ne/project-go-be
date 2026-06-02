@@ -1,5 +1,5 @@
 # Derleme (Build) Aşaması
-FROM golang:1.23-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 # Gerekli sistem paketlerini yükle
 RUN apk update && apk add --no-cache git ca-certificates
