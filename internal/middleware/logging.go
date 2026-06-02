@@ -23,6 +23,14 @@ func (r *statusRecorder) WriteHeader(statusCode int) {
 	r.ResponseWriter.WriteHeader(statusCode)
 }
 
+// Unwrap exposes the wrapped ResponseWriter so http.ResponseController can
+// reach through to optional interfaces on the underlying connection
+// (Hijacker, deadline setters). Without this, the WebSocket chat upgrade
+// silently fails when the request goes through the Logger middleware.
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 // Logger is an HTTP middleware that logs method, path, status code, and elapsed time
 // for every request using structured logging (log/slog).
 func Logger(next http.Handler) http.Handler {

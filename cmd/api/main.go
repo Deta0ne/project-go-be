@@ -13,8 +13,10 @@ import (
 
 	"github.com/Deta0ne/project-go-be/internal/ai"
 	"github.com/Deta0ne/project-go-be/internal/config"
+	"github.com/Deta0ne/project-go-be/internal/domain"
 	"github.com/Deta0ne/project-go-be/internal/handler"
 	"github.com/Deta0ne/project-go-be/internal/middleware"
+	"github.com/Deta0ne/project-go-be/internal/realtime"
 	"github.com/Deta0ne/project-go-be/internal/service"
 	"github.com/Deta0ne/project-go-be/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,9 +56,10 @@ func main() {
 	memberRepo := storage.NewPostgresMembershipRepository(pool)
 	taskRepo := storage.NewPostgresTaskRepository(pool)
 	roadmapRepo := storage.NewPostgresRoadmapRepository(pool)
+	messageRepo := storage.NewPostgresMessageRepository(pool)
 
-	// Init order matters: project_members, tasks and project_roadmaps have FKs
-	// into projects + users.
+	// Init order matters: project_members, tasks, project_roadmaps and
+	// project_messages all have FKs into projects + users.
 	inits := []struct {
 		name string
 		fn   func(context.Context) error
@@ -66,11 +69,15 @@ func main() {
 		{"project_members", memberRepo.Init},
 		{"tasks", taskRepo.Init},
 		{"project_roadmaps", roadmapRepo.Init},
+		{"project_messages", messageRepo.Init},
 	}
 	for _, step := range inits {
 		if err := step.fn(ctx); err != nil {
 			log.Fatalf("init %s repository: %v", step.name, err)
 		}
+	}
+	if err := userRepo.EnsureAgentUser(ctx, cfg.AgentUserID, cfg.AgentUserEmail, cfg.AgentUsername); err != nil {
+		log.Fatalf("ensure agent user: %v", err)
 	}
 
 	authService, err := service.NewAuthService(userRepo, cfg.JWTSecret, cfg.JWTIssuer, cfg.JWTTTL)
@@ -79,15 +86,35 @@ func main() {
 	}
 
 	aiClient := ai.NewOpenAIClient(cfg.OpenAIAPIKey, cfg.OpenAIModel, cfg.OpenAITimeout)
+	agentClient := ai.NewAgentClient(cfg.OpenAIAPIKey, cfg.AgentModel, cfg.AgentTimeout)
+
+	hub := realtime.NewHub()
 
 	userService := service.NewUserService(userRepo)
 	projectService := service.NewProjectService(projectRepo, memberRepo, roadmapRepo, aiClient)
 	taskService := service.NewTaskService(taskRepo, memberRepo)
+	var agentService domain.AgentServicer
+	if cfg.AgentEnabled {
+		agentService = service.NewAgentService(
+			agentClient,
+			taskService,
+			projectService,
+			memberRepo,
+			messageRepo,
+			hub,
+			userService,
+			cfg.AgentHandle,
+			cfg.AgentUserID,
+			cfg.AgentTimeout,
+		)
+	}
+	chatService := service.NewChatService(messageRepo, memberRepo, userRepo, hub, agentService, cfg.AgentHandle, cfg.AgentUserID)
 
-	authHandler := handler.NewAuthHandler(authService, cfg.AuthCookieKey, cfg.JWTTTL, cfg.Env)
+	authHandler := handler.NewAuthHandler(authService, cfg.AuthCookieKey, cfg.JWTTTL, cfg.CookieSameSite, cfg.CookieSecure)
 	userHandler := handler.NewUserHandler(userService)
-	projectHandler := handler.NewProjectHandler(projectService)
+	projectHandler := handler.NewProjectHandler(projectService, userRepo)
 	taskHandler := handler.NewTaskHandler(taskService)
+	chatHandler := handler.NewChatHandler(chatService, cfg.AllowedOrigins)
 	authMiddleware := middleware.AuthMiddleware(authService, cfg.AuthCookieKey)
 
 	// protected wraps a handler func with the auth middleware so route registration stays terse.
@@ -128,12 +155,22 @@ func main() {
 	mux.Handle("PATCH /tasks/{id}", protected(taskHandler.Update))
 	mux.Handle("DELETE /tasks/{id}", protected(taskHandler.Delete))
 
+	mux.Handle("GET /projects/{id}/messages", protected(chatHandler.List))
+	mux.Handle("POST /projects/{id}/messages", protected(chatHandler.Send))
+	mux.Handle("DELETE /messages/{messageId}", protected(chatHandler.Delete))
+	mux.Handle("GET /projects/{id}/ws", protected(chatHandler.Subscribe))
+
 	// WriteTimeout must comfortably exceed cfg.OpenAITimeout (default 20s) so
 	// the AI-backed POST /projects flow can finish before the server cuts the
 	// connection. 35s leaves a 15s safety buffer over the 20s OpenAI default.
+	// CORS must wrap the Logger so preflight (OPTIONS) short-circuits BEFORE
+	// it reaches the auth middleware attached to individual routes — OPTIONS
+	// never carries the auth cookie and would otherwise 401.
+	handlerChain := middleware.CORS(cfg.AllowedOrigins)(middleware.Logger(mux))
+
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           middleware.Logger(mux),
+		Handler:           handlerChain,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      35 * time.Second,

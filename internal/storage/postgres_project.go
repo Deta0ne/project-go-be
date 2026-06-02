@@ -173,8 +173,23 @@ func (r *PostgresProjectRepository) Update(ctx context.Context, id string, patch
 }
 
 func (r *PostgresProjectRepository) Delete(ctx context.Context, id string) error {
-	const query = `DELETE FROM projects WHERE id = $1;`
-	tag, err := r.pool.Exec(ctx, query, id)
+	// FK on project_messages is defined with ON DELETE CASCADE in Init, but
+	// existing DBs created before that constraint (or without CASCADE) can leave
+	// orphan rows or block DELETE. We always remove chat history for the project
+	// in the same transaction as the project row so behavior is guaranteed.
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("delete project: begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	const delMessages = `DELETE FROM project_messages WHERE project_id = $1`
+	if _, err := tx.Exec(ctx, delMessages, id); err != nil {
+		return fmt.Errorf("delete project: delete project messages: %w", err)
+	}
+
+	const delProject = `DELETE FROM projects WHERE id = $1`
+	tag, err := tx.Exec(ctx, delProject, id)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -184,6 +199,9 @@ func (r *PostgresProjectRepository) Delete(ctx context.Context, id string) error
 	}
 	if tag.RowsAffected() == 0 {
 		return domain.ErrProjectNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("delete project: commit: %w", err)
 	}
 	return nil
 }

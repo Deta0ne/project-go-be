@@ -3,6 +3,7 @@ module github.com/Deta0ne/project-go-be
 go 1.25.3
 
 require (
+	github.com/coder/websocket v1.8.14
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/jackc/pgx/v5 v5.9.1
 	github.com/joho/godotenv v1.5.1

@@ -28,7 +28,7 @@ func AuthMiddleware(authService domain.AuthServicer, cookieName string) func(htt
 				return
 			}
 
-			ctx := domain.WithUserClaims(r.Context(), claims.UserID, claims.Email)
+			ctx := domain.WithUserClaims(r.Context(), claims.UserID, claims.Email, claims.Username)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

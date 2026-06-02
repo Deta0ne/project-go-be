@@ -15,28 +15,42 @@ import (
 const maxRequestBodyBytes = 1 << 20 // 1 MB
 
 type AuthHandler struct {
-	authService domain.AuthServicer
-	cookieName  string
-	tokenTTL    time.Duration
-	env         string
+	authService    domain.AuthServicer
+	cookieName     string
+	tokenTTL       time.Duration
+	cookieSameSite http.SameSite
+	cookieSecure   bool
 }
 
 type authRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	Username string `json:"username,omitempty"`
 }
 
-func NewAuthHandler(authService domain.AuthServicer, cookieName string, tokenTTL time.Duration, env string) *AuthHandler {
+// NewAuthHandler wires the auth service plus the cookie attributes used for
+// login/logout Set-Cookie headers. SameSite + Secure must be configured
+// explicitly because browser cross-origin credential rules depend on them
+// (SameSite=None + Secure=true is required when the FE runs on a different
+// origin from the API).
+func NewAuthHandler(
+	authService domain.AuthServicer,
+	cookieName string,
+	tokenTTL time.Duration,
+	cookieSameSite http.SameSite,
+	cookieSecure bool,
+) *AuthHandler {
 	return &AuthHandler{
-		authService: authService,
-		cookieName:  cookieName,
-		tokenTTL:    tokenTTL,
-		env:         env,
+		authService:    authService,
+		cookieName:     cookieName,
+		tokenTTL:       tokenTTL,
+		cookieSameSite: cookieSameSite,
+		cookieSecure:   cookieSecure,
 	}
 }
 
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
-	req, err := decodeAuthRequest(w, r)
+	req, err := decodeAuthRequest(w, r, true)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -46,13 +60,19 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := h.authService.Register(r.Context(), req.Email, req.Password)
+	user, err := h.authService.Register(r.Context(), req.Email, req.Password, req.Username)
 	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrEmailAlreadyExists):
 			writeJSONError(w, http.StatusConflict, "email already exists")
+		case errors.Is(err, domain.ErrUsernameExists):
+			writeJSONError(w, http.StatusConflict, "username already exists")
 		case errors.Is(err, domain.ErrEmailInvalid):
 			writeJSONError(w, http.StatusBadRequest, "invalid email format")
+		case errors.Is(err, domain.ErrUsernameInvalid):
+			writeJSONError(w, http.StatusBadRequest, "invalid username format")
+		case errors.Is(err, domain.ErrUsernameRequired):
+			writeJSONError(w, http.StatusBadRequest, "username is required")
 		case errors.Is(err, domain.ErrPasswordTooShort):
 			writeJSONError(w, http.StatusBadRequest, "password must be at least 8 characters")
 		default:
@@ -64,12 +84,13 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":         user.ID,
 		"email":      user.Email,
+		"username":   user.Username,
 		"created_at": user.CreatedAt,
 	})
 }
 
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
-	req, err := decodeAuthRequest(w, r)
+	req, err := decodeAuthRequest(w, r, false)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -92,8 +113,8 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Now().Add(h.tokenTTL),
 		MaxAge:   int(h.tokenTTL.Seconds()),
 		HttpOnly: true,
-		Secure:   h.env == "production",
-		SameSite: http.SameSiteStrictMode,
+		Secure:   h.cookieSecure,
+		SameSite: h.cookieSameSite,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -109,8 +130,8 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 		Expires:  time.Unix(0, 0),
 		MaxAge:   -1,
 		HttpOnly: true,
-		Secure:   h.env == "production",
-		SameSite: http.SameSiteStrictMode,
+		Secure:   h.cookieSecure,
+		SameSite: h.cookieSameSite,
 	})
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -118,7 +139,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func decodeAuthRequest(w http.ResponseWriter, r *http.Request) (*authRequest, error) {
+func decodeAuthRequest(w http.ResponseWriter, r *http.Request, requireUsername bool) (*authRequest, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 
 	var req authRequest
@@ -130,10 +151,14 @@ func decodeAuthRequest(w http.ResponseWriter, r *http.Request) (*authRequest, er
 	}
 
 	req.Email = strings.TrimSpace(req.Email)
+	req.Username = strings.TrimSpace(req.Username)
 	// Password is intentionally NOT trimmed — spaces are valid credential characters.
 
 	if req.Email == "" || req.Password == "" {
 		return nil, fmt.Errorf("email and password are required")
+	}
+	if requireUsername && req.Username == "" {
+		return nil, fmt.Errorf("username is required")
 	}
 
 	if !isValidEmail(req.Email) {

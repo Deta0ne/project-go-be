@@ -11,10 +11,11 @@ import (
 
 type ProjectHandler struct {
 	projects domain.ProjectServicer
+	users    domain.UserRepository
 }
 
-func NewProjectHandler(projects domain.ProjectServicer) *ProjectHandler {
-	return &ProjectHandler{projects: projects}
+func NewProjectHandler(projects domain.ProjectServicer, users domain.UserRepository) *ProjectHandler {
+	return &ProjectHandler{projects: projects, users: users}
 }
 
 type createProjectRequest struct {
@@ -28,8 +29,8 @@ type updateProjectRequest struct {
 }
 
 type addMemberRequest struct {
-	UserID string `json:"user_id"`
-	Role   string `json:"role"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
 }
 
 type updateMemberRoleRequest struct {
@@ -182,12 +183,22 @@ func (h *ProjectHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.UserID == "" {
-		writeJSONError(w, http.StatusBadRequest, "user_id is required")
+	if req.Username == "" {
+		writeJSONError(w, http.StatusBadRequest, "username is required")
 		return
 	}
 
-	m, err := h.projects.AddMember(r.Context(), callerID, projectID, req.UserID, domain.Role(req.Role))
+	user, err := h.users.GetByUsername(r.Context(), req.Username)
+	if err != nil {
+		if errors.Is(err, domain.ErrUserNotFound) {
+			writeJSONError(w, http.StatusNotFound, "user not found")
+			return
+		}
+		writeProjectError(w, err)
+		return
+	}
+
+	m, err := h.projects.AddMember(r.Context(), callerID, projectID, user.ID, domain.Role(req.Role))
 	if err != nil {
 		writeProjectError(w, err)
 		return
